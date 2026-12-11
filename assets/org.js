@@ -553,6 +553,7 @@
         </div>`;
   }
 
+  let lastClaimsHtml = null;
   async function loadQuests() {
     try {
       questData = await rpc("org_get_quests");
@@ -560,13 +561,19 @@
       const pending = questData.claims.filter(c => c.status === "en_attente");
       const done = questData.claims.filter(c => c.status !== "en_attente");
       $("claims-count").textContent = `(${pending.length})`;
-      $("claims").innerHTML = (pending.map(claimHtml).join("") || `<p class="muted">Rien à traiter pour l'instant.</p>`)
+      const claimsHtml = (pending.map(claimHtml).join("") || `<p class="muted">Rien à traiter pour l'instant.</p>`)
         + (done.length ? `
         <details class="claims-done"${doneOpen ? " open" : ""}>
           <summary>Déjà traitées (${done.length})</summary>
           <p class="small muted">Tu peux revenir sur une décision : les points sont corrigés et le joueur est prévenu.</p>
           ${done.map(claimHtml).join("")}
         </details>` : "");
+      // La liste n'est redessinée que si elle a changé, et jamais pendant la lecture d'une vidéo
+      // (sinon le rafraîchissement toutes les 5 s coupe la vidéo et recharge les photos).
+      const playing = [...$("claims").querySelectorAll("video")].some(v => !v.paused && !v.ended);
+      if (playing || claimsHtml === lastClaimsHtml) { drawOrgQuests(); return; }
+      lastClaimsHtml = claimsHtml;
+      $("claims").innerHTML = claimsHtml;
       const det = $("claims").querySelector("details");
       if (det) det.ontoggle = () => { doneOpen = det.open; };
       $("claims").querySelectorAll("button.proof-btn[data-proof]").forEach(async b => {
