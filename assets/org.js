@@ -36,7 +36,8 @@
     quete: d => `Quête « ${d.quete} » ${d.decision} pour ${d.joueur}${d.motif ? ` (motif : ${d.motif})` : ""}`,
     chat: d => `Chat ${d.ouvert ? "ouvert" : "fermé"}`,
     dm: d => `Messages privés entre joueurs ${d.ouvert ? "ouverts" : "fermés"}`,
-    purge: () => "Photos, positions, chat et vocaux purgés"
+    purge: () => "Photos, positions, chat et vocaux purgés",
+    pseudo_choisi: d => `${d.ancien} a choisi son pseudo : ${d.joueur}`
   };
 
   // ---------- Connexion ----------
@@ -73,7 +74,20 @@
     if (tab === "classement") loadScoreboard();
     if (tab === "quetes" && !refusing) loadQuests();
     if (tab === "chat") { if (!chatStarted) { chatStarted = true; chat.load(true); } else chat.load(false); }
+    if (tab === "galerie" && !galleryLoaded) loadGallery();
   }
+
+  // ---------- Galerie des preuves ----------
+
+  let galleryLoaded = false;
+  async function loadGallery() {
+    galleryLoaded = true;
+    const el = $("org-gallery");
+    try {
+      await window.WGal.mount(el, await rpc("get_gallery"), { showStatus: true, empty: "Aucune photo ni vidéo de quête pour l'instant." });
+    } catch (e) { el.innerHTML = `<p class="muted">${esc(e.message)}</p>`; galleryLoaded = false; }
+  }
+  $("gallery-reload").onclick = loadGallery;
 
   function setBadge(id, n, label) {
     const el = $(id);
@@ -98,7 +112,7 @@
     $("players").innerHTML = ps.map(p => `
       <tr data-id="${esc(p.id)}" style="${p.active ? "" : "opacity:.5"}">
         <td><img class="thumb" data-photo="${esc(p.photo_path || "")}" alt="" /></td>
-        <td><b>${esc(p.pseudo)}</b></td>
+        <td><b>${esc(p.pseudo)}</b>${p.pseudo_chosen === false ? ` <span class="badge plain">${icon("alert")} pseudo à choisir</span>` : ""}</td>
         <td>${esc(p.full_name || "—")}</td>
         <td class="mono">${esc(p.access_code)} ${p.linked ? `<span class="badge plain">${icon("check")} lié</span>` : ""}</td>
         <td class="mono">${esc(p.capture_code)}</td>
@@ -231,11 +245,11 @@
   // ---------- Joueurs ----------
 
   $("add-player").onclick = async () => {
-    const pseudo = $("new-pseudo").value.trim();
-    if (!pseudo) return;
+    const pseudo = $("new-pseudo").value.trim(), nom = $("new-name").value.trim();
+    if (!pseudo && !nom) return;
     try {
-      const r = await rpc("org_import_players", { p_rows: [{ pseudo, nom: $("new-name").value.trim() }] });
-      if (!r.created.length) throw new Error(`Pseudo « ${pseudo} » : ${r.skipped[0] ? r.skipped[0].motif : "refusé"}.`);
+      const r = await rpc("org_import_players", { p_rows: [{ pseudo, nom }] });
+      if (!r.created.length) throw new Error(`« ${pseudo || nom} » : ${r.skipped[0] ? r.skipped[0].motif : "refusé"}.`);
       $("new-pseudo").value = ""; $("new-name").value = "";
       toast(`${r.created[0].pseudo} créé. Code d'accès : ${r.created[0].access_code}`, "ok");
       await refresh();
@@ -332,8 +346,9 @@
     let iNom = head.findIndex(h => /^nom|nom complet|prenom|joueur|name/.test(h));
     let body = lines;
     if (iPseudo >= 0) body = lines.slice(1);
+    else if (iNom >= 0) body = lines.slice(1); // colonne Nom seule : les joueurs choisiront leur pseudo
     else { iNom = 0; iPseudo = 1; }
-    return body.map(r => ({ nom: iNom >= 0 ? (r[iNom] || "") : "", pseudo: r[iPseudo] || "" }))
+    return body.map(r => ({ nom: iNom >= 0 ? (r[iNom] || "") : "", pseudo: iPseudo >= 0 ? (r[iPseudo] || "") : "" }))
       .filter(r => r.nom || r.pseudo);
   }
 
@@ -353,14 +368,17 @@
     {
       importRows = rowsFromSheet(matrix);
       const taken = new Set(data.players.map(p => p.pseudo.toLowerCase()));
-      const fresh = importRows.filter(r => r.pseudo && !taken.has(r.pseudo.toLowerCase())).length;
+      const names = new Set(data.players.filter(p => p.full_name).map(p => p.full_name.toLowerCase()));
+      const isNew = r => r.pseudo ? !taken.has(r.pseudo.toLowerCase()) : !!r.nom && !names.has(r.nom.toLowerCase());
+      const fresh = importRows.filter(isNew).length;
       $("import-preview").innerHTML = `
         <div class="card info">
           <h3>${icon("upload")} ${importRows.length} ligne(s) lue(s) dans ${esc(source)} : ${fresh} nouveau(x) joueur(s)</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Nom</th><th>Pseudo</th><th>État</th></tr></thead>
             <tbody>${importRows.map(r => `<tr><td>${esc(r.nom || "—")}</td><td>${esc(r.pseudo || "—")}</td><td>${
-              !r.pseudo ? `<span class="badge red">${icon("alert")} pseudo vide</span>` :
+              !r.pseudo ? (names.has(r.nom.toLowerCase()) ? `<span class="badge plain">${icon("alert")} déjà importé</span>`
+                : `<span class="badge green">${icon("check")} à créer, pseudo choisi par le joueur</span>`) :
               taken.has(r.pseudo.toLowerCase()) ? `<span class="badge plain">${icon("alert")} déjà pris</span>` :
               r.pseudo.length > 30 ? `<span class="badge plain">${icon("alert")} coupé à 30 caractères</span>` :
               `<span class="badge green">${icon("check")} à créer</span>`}</td></tr>`).join("")}</tbody>

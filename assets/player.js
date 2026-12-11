@@ -38,6 +38,12 @@
   function render() {
     const s = state;
     if (!s || !s.me) { if (screenKey !== "login") renderLogin(); return; }
+    // Pseudo provisoire : le joueur choisit le sien avant le début de la partie.
+    if ((s.me.pseudo_chosen === false || editingPseudo) && s.game.status === "accueil") {
+      if (screenKey !== "pseudo") renderPseudo();
+      return;
+    }
+    editingPseudo = false;
 
     who.innerHTML = `${esc(s.me.pseudo)}<br><span class="small muted">${esc(STATUS_LABELS[s.game.status] || "")}${s.game.round ? " · manche " + s.game.round : ""}</span>
       <br><button class="small link" id="logout-btn">${icon("logout")} Déconnexion</button>`;
@@ -82,7 +88,7 @@
       try {
         await ensureSession();
         const r = await rpc("claim_player", { p_code: code });
-        toast(`Bienvenue, ${r.pseudo} !`, "ok");
+        toast(r.pseudo_chosen === false ? "Bienvenue !" : `Bienvenue, ${r.pseudo} !`, "ok");
         screenKey = "";
         await refresh();
       } catch (e) {
@@ -95,11 +101,57 @@
     input.onkeydown = e => { if (e.key === "Enter") go(); };
   }
 
+  // ---------- Choix du pseudo (avant le début de la partie) ----------
+
+  let editingPseudo = false;
+  function renderPseudo() {
+    screenKey = "pseudo";
+    who.textContent = "";
+    showTabsBar(false);
+    showTab("jeu");
+    $("messages").classList.add("hidden");
+    const current = state.me.pseudo_chosen ? state.me.pseudo : "";
+    app.innerHTML = `
+      <div class="decor">${elf(1)}${elf(2)}</div>
+      <div class="card center">
+        <h1 class="hook">Choisis ton pseudo</h1>
+        <p class="hint">C'est le nom que les autres joueurs verront sur ton avis de recherche et au classement. Tu pourras le changer jusqu'au lancement de la partie.</p>
+        <label for="pseudo-input">Ton pseudo (2 à 20 caractères)</label>
+        <input id="pseudo-input" maxlength="20" autocomplete="off" spellcheck="false" value="${esc(current)}" />
+        <p></p>
+        <button class="primary big" id="pseudo-btn">Valider mon pseudo</button>
+        ${state.me.pseudo_chosen ? `<p></p><button class="small link" id="pseudo-cancel">Garder « ${esc(state.me.pseudo)} »</button>` : ""}
+      </div>`;
+    const input = $("pseudo-input");
+    const go = async () => {
+      const v = input.value.trim();
+      if (v.length < 2) { toast("Ton pseudo doit faire au moins 2 caractères.", "red"); return; }
+      const btn = $("pseudo-btn");
+      btn.disabled = true;
+      try {
+        const r = await rpc("set_my_pseudo", { p_pseudo: v });
+        toast(`C'est noté, ${r.pseudo} !`, "ok");
+        editingPseudo = false;
+        screenKey = "";
+        await refresh();
+      } catch (e) {
+        toast(e.message, "red");
+        btn.disabled = false;
+      }
+    };
+    $("pseudo-btn").onclick = go;
+    input.onkeydown = e => { if (e.key === "Enter") go(); };
+    const c = $("pseudo-cancel");
+    if (c) c.onclick = () => { editingPseudo = false; screenKey = ""; render(); };
+    if (!current) input.focus();
+  }
+
   function renderWaiting() {
     app.innerHTML = `
       <div class="decor">${elf(1)}${elf(2)}</div>
       <div class="card">
         ${hookHtml("attente")}
+        <p class="small muted">Ton pseudo : <b>${esc(state.me.pseudo)}</b> <button class="small link" id="pseudo-edit">Changer</button></p>
       </div>
       <div id="push-box"></div>
       <div class="card">
@@ -115,6 +167,7 @@
       </div>
       ${geoPermissionCard()}`;
     bindGeoPermission();
+    $("pseudo-edit").onclick = () => { editingPseudo = true; screenKey = ""; render(); };
   }
 
   function geoPermissionCard() {
@@ -519,8 +572,21 @@
         ${hookHtml(final ? "fin_jeu" : "regroupement")}
         <p><span class="badge gold">${icon("star")} ${esc(state.me.score_total)} points</span></p>
       </div>
-      <div class="card"><h3 class="hook">${esc(T("classement_titre").a)}</h3><ol class="board" id="board"><li class="muted">Chargement…</li></ol></div>`;
+      <div class="card"><h3 class="hook">${esc(T("classement_titre").a)}</h3><ol class="board" id="board"><li class="muted">Chargement…</li></ol></div>
+      ${final ? `<div class="card"><h3 class="hook">Galerie de la partie</h3><p class="small muted">Les photos et vidéos des quêtes réussies. Touche une image pour l'agrandir ou lancer la vidéo.</p><div id="gallery"><p class="muted">Chargement…</p></div></div>` : ""}`;
     loadBoard();
+    if (final) loadGallery();
+  }
+
+  async function loadGallery() {
+    const el = $("gallery");
+    if (!el) return;
+    try {
+      await window.WGal.mount(el, await rpc("get_gallery"), { empty: "Aucune photo ni vidéo de quête validée." });
+    } catch (e) {
+      el.innerHTML = `<p class="muted">${esc(e.message)}</p><button class="small" id="gallery-retry">Réessayer</button>`;
+      $("gallery-retry").onclick = loadGallery;
+    }
   }
 
   async function loadBoard() {

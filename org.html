@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Nunito:wght@400;600;700;800&family=Rye&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="assets/styles.css?v=1.7" />
+  <link rel="stylesheet" href="assets/styles.css?v=1.8" />
 </head>
 <body>
   <div class="wrap wide">
@@ -37,6 +37,7 @@
         <button data-tab="classement">Classement</button>
         <button data-tab="quetes">Quêtes <span class="tab-badge hidden" id="badge-quetes"></span></button>
         <button data-tab="chat">Chat <span class="tab-badge hidden" id="badge-chat"></span></button>
+        <button data-tab="galerie">Galerie</button>
       </nav>
 
       <!-- ========== Partie ========== -->
@@ -102,8 +103,8 @@
         <section class="card">
           <h2>Joueurs <span class="muted small" id="p-count"></span></h2>
           <div class="row">
-            <input id="new-pseudo" placeholder="Pseudo du nouveau joueur" maxlength="30" style="flex:1 1 180px;width:auto" />
-            <input id="new-name" placeholder="Nom (facultatif)" maxlength="80" style="flex:1 1 180px;width:auto" />
+            <input id="new-pseudo" placeholder="Pseudo (facultatif : le joueur le choisira)" maxlength="30" style="flex:1 1 180px;width:auto" />
+            <input id="new-name" placeholder="Nom" maxlength="80" style="flex:1 1 180px;width:auto" />
             <button class="primary" id="add-player">Ajouter</button>
           </div>
           <p></p>
@@ -118,7 +119,7 @@
             <button id="export-codes">Exporter les codes d'accès</button>
             <input type="file" id="import-input" accept=".xlsx,.xls,.ods,.csv" class="hidden" />
           </div>
-          <p class="small muted">Tableau Excel (.xlsx), LibreOffice (.ods) ou CSV : une colonne <b>Nom</b> et une colonne <b>Pseudo</b>, une ligne par joueur. Sans en-tête, la colonne A est le nom et la colonne B le pseudo. Les pseudos déjà pris sont ignorés.</p>
+          <p class="small muted">Tableau Excel (.xlsx), LibreOffice (.ods) ou CSV : une colonne <b>Nom</b> et, si tu veux, une colonne <b>Pseudo</b>, une ligne par joueur. Sans pseudo, le joueur reçoit un pseudo provisoire (« Lutin 1 »…) et choisit le sien à sa première connexion, jusqu'au lancement de la partie. Sans en-tête, la colonne A est le nom et la colonne B le pseudo. Les pseudos déjà pris et les noms déjà importés sans pseudo sont ignorés.</p>
           <div id="import-preview"></div>
           <div class="table-wrap">
             <table>
@@ -217,6 +218,18 @@
         </section>
       </div>
 
+      <!-- ========== Galerie ========== -->
+      <div class="tab-panel hidden" data-panel="galerie">
+        <section class="card">
+          <div class="row">
+            <h2 class="grow">Galerie des preuves</h2>
+            <button id="gallery-reload">Actualiser</button>
+          </div>
+          <p class="small muted">Toutes les photos et vidéos envoyées pour les quêtes. Les joueurs voient les preuves validées dans leur appli dès que le jeu passe à « Jeu terminé ». Touche une preuve pour l'agrandir ; « Ouvrir » permet de l'enregistrer. Pense à les télécharger avant la purge.</p>
+          <div id="org-gallery"><p class="muted">Chargement…</p></div>
+        </section>
+      </div>
+
       <!-- ========== Chat ========== -->
       <div class="tab-panel hidden" data-panel="chat">
         <section class="card">
@@ -249,6 +262,7 @@
   <script>document.getElementById("header-elf").innerHTML = window.W.elf(2);</script>
   <script src="assets/geo.js?v=0.6"></script>
   <script src="assets/chat.js?v=0.9"></script>
-  <script src="assets/org.js?v=2.0"></script>
+  <script src="assets/gallery.js?v=1.0"></script>
+  <script src="assets/org.js?v=2.1"></script>
 </body>
 </html>

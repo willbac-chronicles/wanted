@@ -219,6 +219,9 @@ create index if not exists push_jobs_due on public.push_jobs(send_at) where stat
 -- v4 : nom réel, quêtes, chat
 alter table public.players add column if not exists full_name text
   check (full_name is null or length(full_name) <= 80);
+-- v12 (11 déc. 2026) : pseudo choisi par le joueur. Import par nom seul : pseudo provisoire « Lutin N »,
+-- remplacé par le joueur à sa première connexion, tant que la partie est à l'accueil.
+alter table public.players add column if not exists pseudo_chosen boolean not null default true;
 alter table public.games add column if not exists chat_enabled boolean not null default true;
 
 -- Quêtes : player_id vide = pour tout le monde ; round vide = valable quelle que soit la manche.
@@ -504,11 +507,12 @@ begin
   perform public._log('tirage', jsonb_build_object('manche', p_round, 'joueurs', n));
 end $$;
 
--- Pings de la manche, calculés depuis le START : chasseurs à +15, +30, +45 ; général à +40.
+-- Pings de la manche, calculés depuis le START : chasseurs à +10, +20, +30, +50 ; général à +40
+-- (toutes les 10 min depuis le 11 déc. 2026 ; avant : chasseurs à +15, +30, +45 ; général à +40).
 -- Calendrier des pings d'une manche (minutes après START). Seule source : sert au planning et à l'onglet Règles.
 create or replace function public._ping_plan()
 returns table(m int, kind text) language sql immutable
-as $$ values (15, 'chasseur'), (30, 'chasseur'), (40, 'general'), (45, 'chasseur') $$;
+as $$ values (10, 'chasseur'), (20, 'chasseur'), (30, 'chasseur'), (40, 'general'), (50, 'chasseur') $$;
 
 create or replace function public._schedule_pings(p_round int, p_start timestamptz, p_window int)
 returns void language plpgsql volatile security definer
@@ -761,7 +765,7 @@ begin
   on conflict (auth_uid) do update set player_id = excluded.player_id, linked_at = now();
 
   perform public._log('connexion', jsonb_build_object('joueur', p.pseudo));
-  return json_build_object('pseudo', p.pseudo);
+  return json_build_object('pseudo', p.pseudo, 'pseudo_chosen', p.pseudo_chosen);
 end $$;
 
 -- Paramètres de jeu affichés dans l'onglet Règles (aucun chiffre écrit en dur côté appli).
@@ -794,6 +798,7 @@ begin
     v_me_json := json_build_object(
       'id', p.id,
       'pseudo', p.pseudo,
+      'pseudo_chosen', p.pseudo_chosen,
       'photo_path', p.photo_path,
       'capture_code', p.capture_code,
       'immune_until', p.immune_until,
@@ -1192,7 +1197,7 @@ begin
                                   'missed_ping', abs(g.missed_ping_penalty), 'survivor', g.survivor_bonus)),
     'players', (
       select coalesce(json_agg(x order by x.pseudo), '[]'::json) from (
-        select p.id, p.pseudo, p.full_name, p.access_code, p.photo_path, p.capture_code, p.immune_until, p.active,
+        select p.id, p.pseudo, p.pseudo_chosen, p.full_name, p.access_code, p.photo_path, p.capture_code, p.immune_until, p.active,
                exists (select 1 from public.devices d where d.player_id = p.id) as linked,
                (select count(*) from public.push_subscriptions s where s.player_id = p.id) as push_devices,
                (select coalesce(sum(points), 0) from public.score_events s where s.player_id = p.id) as score_total,
@@ -1669,7 +1674,20 @@ end $$;
 -- Import des joueurs (tableau Excel : Nom + Pseudo)
 -- ---------------------------------------------------------------------
 
+-- Pseudo provisoire libre : « Lutin 1 », « Lutin 2 »…
+create or replace function public._placeholder_pseudo()
+returns text language plpgsql volatile security definer
+set search_path = public
+as $$
+declare n int := 1;
+begin
+  while exists (select 1 from public.players where lower(pseudo) = lower('Lutin ' || n)) loop n := n + 1; end loop;
+  return 'Lutin ' || n;
+end $$;
+
 -- p_rows = [{"nom": "...", "pseudo": "..."}, ...]. Les pseudos déjà pris sont ignorés.
+-- Pseudo vide (v12) : le joueur est créé avec un pseudo provisoire « Lutin N » et choisira le sien ;
+-- un nom déjà importé sans pseudo est ignoré (relecture du même tableau).
 create or replace function public.org_import_players(p_rows jsonb)
 returns json language plpgsql volatile security definer
 set search_path = public
@@ -1688,7 +1706,18 @@ begin
     v_pseudo := left(trim(coalesce(r->>'pseudo', '')), 30);
     v_nom := nullif(left(trim(coalesce(r->>'nom', '')), 80), '');
     if v_pseudo = '' then
-      v_skipped := v_skipped || jsonb_build_object('pseudo', '', 'nom', v_nom, 'motif', 'pseudo vide');
+      if v_nom is null then
+        v_skipped := v_skipped || jsonb_build_object('pseudo', '', 'nom', v_nom, 'motif', 'nom et pseudo vides');
+        continue;
+      end if;
+      if exists (select 1 from public.players where lower(full_name) = lower(v_nom)) then
+        v_skipped := v_skipped || jsonb_build_object('pseudo', '', 'nom', v_nom, 'motif', 'nom déjà importé');
+        continue;
+      end if;
+      insert into public.players(pseudo, pseudo_chosen, full_name, access_code, capture_code)
+      values (public._placeholder_pseudo(), false, v_nom, public._new_access_code(), public._new_capture_code())
+      returning * into v;
+      v_created := v_created || jsonb_build_object('pseudo', v.pseudo, 'nom', v.full_name, 'access_code', v.access_code);
       continue;
     end if;
     if exists (select 1 from public.players where lower(pseudo) = lower(v_pseudo)) then
@@ -2117,7 +2146,10 @@ as $$
                 where m.media_path = p_name and not m.deleted
                   and public._chat_visible(m, public._my_player_id(), false))
     or exists (select 1 from public.quest_claims c
-                where c.photo_path = p_name and c.player_id = public._my_player_id()))
+                where c.photo_path = p_name and c.player_id = public._my_player_id())
+    -- v12 : galerie de fin de partie, preuves validées visibles de tous les joueurs.
+    or exists (select 1 from public.quest_claims c join public.games g on g.id = 1
+                where c.photo_path = p_name and c.status = 'validee' and g.status = 'termine'))
 $$;
 
 -- Messages d'une conversation après p_after (ou les 60 derniers) ; marque la conversation comme lue.
@@ -2263,6 +2295,54 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
+-- v12 : pseudo choisi par le joueur, galerie de fin de partie
+-- ---------------------------------------------------------------------
+
+-- Le joueur choisit (ou change) son pseudo, seulement tant que la partie est à l'accueil.
+create or replace function public.set_my_pseudo(p_pseudo text)
+returns json language plpgsql volatile security definer
+set search_path = public
+as $$
+declare v_me uuid := public._my_player_id(); v text := regexp_replace(trim(coalesce(p_pseudo, '')), '\s+', ' ', 'g');
+        v_old text;
+begin
+  if v_me is null then raise exception 'Joueur non connecté'; end if;
+  if (select status from public.games where id = 1) <> 'accueil' then
+    raise exception 'La partie a commencé : ton pseudo ne peut plus changer';
+  end if;
+  if length(v) < 2 or length(v) > 20 then raise exception 'Ton pseudo doit faire entre 2 et 20 caractères'; end if;
+  if v ~* '^lutin [0-9]+$' then raise exception 'Choisis un autre pseudo'; end if;
+  if exists (select 1 from public.players where lower(pseudo) = lower(v) and id <> v_me) then
+    raise exception 'Ce pseudo est déjà pris';
+  end if;
+  select pseudo into v_old from public.players where id = v_me;
+  update public.players set pseudo = v, pseudo_chosen = true where id = v_me;
+  perform public._log('pseudo_choisi', jsonb_build_object('ancien', v_old, 'joueur', v));
+  return json_build_object('pseudo', v);
+end $$;
+
+-- Preuves photo et vidéo des quêtes : toutes pour l'organisation, à tout moment ;
+-- celles qui sont validées pour les joueurs, une fois le jeu terminé.
+create or replace function public.get_gallery()
+returns json language plpgsql stable security definer
+set search_path = public
+as $$
+declare v_org boolean := public._is_org(); v_me uuid := public._my_player_id();
+begin
+  if not v_org and v_me is null then raise exception 'Joueur non connecté'; end if;
+  if not v_org and (select status from public.games where id = 1) <> 'termine' then
+    raise exception 'La galerie s''ouvre à la fin du jeu';
+  end if;
+  return (select coalesce(json_agg(x order by x.created_at), '[]'::json) from (
+    select c.id, c.photo_path as path, (c.photo_path !~ '\.jpg$') as video, p.pseudo, q.title,
+           c.status, c.created_at
+      from public.quest_claims c
+      join public.quests q on q.id = c.quest_id
+      join public.players p on p.id = c.player_id
+     where c.photo_path is not null and (v_org or c.status = 'validee')) x);
+end $$;
+
+-- ---------------------------------------------------------------------
 -- Droits d'exécution
 -- ---------------------------------------------------------------------
 
@@ -2278,7 +2358,8 @@ begin
             or p.proname in ('claim_player','claim_organizer','get_my_state','submit_capture','get_leaderboard',
                              'send_position','get_perimeter','spot_target','save_push_subscription',
                              'remove_push_subscription','claim_push_jobs','finish_push_job',
-                             'drop_push_subscription','logout','get_quests','claim_quest','get_chat','send_chat'))
+                             'drop_push_subscription','logout','get_quests','claim_quest','get_chat','send_chat',
+                             'set_my_pseudo','get_gallery'))
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
   end loop;
@@ -2291,7 +2372,8 @@ begin
             or p.proname in ('claim_player','claim_organizer','get_my_state','submit_capture',
                              'get_leaderboard','send_position','get_perimeter','spot_target','_has_device','_is_org','_can_read_media',
                              'save_push_subscription','remove_push_subscription',
-                             'logout','get_quests','claim_quest','get_chat','send_chat'))
+                             'logout','get_quests','claim_quest','get_chat','send_chat',
+                             'set_my_pseudo','get_gallery'))
   loop
     execute format('grant execute on function %s to authenticated', f.sig);
   end loop;
