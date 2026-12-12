@@ -463,16 +463,19 @@ begin
   end if;
 end $$;
 
--- Cible au hasard : ni le chasseur, ni la cible qu'il vient de quitter (si possible).
+-- Nouvelle cible : ni le chasseur, ni la cible qu'il vient de quitter (si possible).
+-- 12 déc. 2026 : priorité aux joueurs qui ont le moins de chasseurs (d'abord ceux qui n'en ont aucun),
+-- au hasard entre ex æquo. Les chasseurs réattribués après une capture sont traités un par un : ils se répartissent.
 create or replace function public._pick_target(p_hunter uuid, p_exclude uuid)
 returns uuid language plpgsql volatile security definer
 set search_path = public
 as $$
 declare v uuid;
 begin
-  select id into v from public.players
-   where active and id <> p_hunter and id <> coalesce(p_exclude, p_hunter)
-   order by random() limit 1;
+  select p.id into v from public.players p
+   where p.active and p.id <> p_hunter and p.id <> coalesce(p_exclude, p_hunter)
+   order by (select count(*) from public.assignments a where a.target_id = p.id and a.closed_at is null), random()
+   limit 1;
   if v is null then
     select id into v from public.players
      where active and id <> p_hunter
