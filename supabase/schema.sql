@@ -1595,6 +1595,17 @@ begin
 end $$;
 
 -- Réservé à la fonction d'envoi (rôle service) : prend les notifications dues avec leurs destinataires.
+-- Identifiant de regroupement d'une notification (en-tête Topic du web push).
+-- Apple le refuse (« BadWebPushTopic ») s'il n'est pas un base64url valide : 32 caractères au plus,
+-- alphabet A-Z a-z 0-9 _ -, et une longueur qui n'est pas de la forme 4k+1 (ex. « start », refusé le 11 déc.).
+-- On complète donc avec « _ » jusqu'à un multiple de 4. Sert aussi d'étiquette à la notification affichée.
+create or replace function public._push_topic(p_tag text)
+returns text language sql immutable
+as $$
+  select case when x = '' then '' else rpad(x, ((length(x) + 3) / 4) * 4, '_') end
+    from (select left(regexp_replace(coalesce(p_tag, ''), '[^A-Za-z0-9_-]', '', 'g'), 32) as x) t
+$$;
+
 create or replace function public.claim_push_jobs()
 returns json language plpgsql volatile security definer
 set search_path = public
@@ -1620,7 +1631,7 @@ begin
     returning j.*)
   select coalesce(json_agg(json_build_object(
            'id', u.id, 'kind', u.kind, 'title', u.title, 'body', u.body,
-           'tag', coalesce(u.tag, u.kind || '-' || u.id), 'urgent', u.urgent,
+           'tag', public._push_topic(coalesce(u.tag, u.kind || '-' || u.id)), 'urgent', u.urgent,
            'ttl', greatest(30, least(86400, extract(epoch from (u.expires_at - now()))::int)),
            'subs', (select coalesce(json_agg(json_build_object(
                              'endpoint', s.endpoint, 'p256dh', s.p256dh, 'auth', s.auth)), '[]'::json)

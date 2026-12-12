@@ -1,15 +1,12 @@
 -- =====================================================================
 -- Wanted — test de bout en bout côté base (éditeur SQL Supabase).
--- Simule un organisateur et 3 joueurs, puis efface toutes ses traces.
+-- Simule un organisateur et 3 joueurs. Depuis le 11 déc. 2026, tout le test est annulé à la fin
+-- (exception finale) : aucune donnée n'est modifiée. Le rapport s'affiche dans le message d'erreur
+-- « RAPPORT … » ; une vraie erreur s'affiche avec « ERREUR … ».
 -- À lancer uniquement quand aucune vraie partie n'est en cours.
 -- =====================================================================
 
 create temp table if not exists _report(n serial, test text, ok boolean, detail text);
-truncate _report;
--- Les vrais abonnements aux notifications sont mis de côté (la purge du test les efface) puis remis.
-create temp table if not exists _subs as select * from public.push_subscriptions where false;
-truncate _subs;
-insert into _subs select * from public.push_subscriptions;
 
 do $$
 declare
@@ -25,6 +22,8 @@ declare
   v_quest bigint;
   v_total int;
   v_real uuid[];
+  v_rep text;
+  u4 uuid := gen_random_uuid();
 begin
   if (select status from public.games where id = 1) <> 'accueil'
      or exists (select 1 from public.assignments) then
@@ -65,6 +64,26 @@ begin
   end loop;
   insert into _report(test, ok) values ('connexion des 3 joueurs (code en minuscules)',
     (select count(*) from public.devices where auth_uid = any(u) and player_id = any(pid)) = 3);
+
+  -- Selfie de l'avis de recherche, pris par le joueur avec son pseudo
+  perform set_config('request.jwt.claims', json_build_object('sub', u[1], 'role', 'authenticated')::text, true);
+  insert into storage.objects(bucket_id, name) values ('photos', 'selfie-' || u[1] || '-testselfie01.jpg'),
+                                                     ('photos', 'selfie-' || u[2] || '-testselfie02.jpg');
+  r := public.set_my_photo('selfie-' || u[1] || '-testselfie01.jpg');
+  insert into _report(test, ok) values ('selfie : enregistré comme photo du joueur',
+    (select photo_path = 'selfie-' || u[1] || '-testselfie01.jpg' from public.players where id = pid[1]));
+  begin
+    perform public.set_my_photo('selfie-' || u[2] || '-testselfie02.jpg');
+    insert into _report(test, ok) values ('selfie : fichier d''un autre joueur refusé', false);
+  exception when others then
+    insert into _report(test, ok) values ('selfie : fichier d''un autre joueur refusé', true);
+  end;
+  -- Notifications : identifiant de regroupement accepté par Apple (longueur multiple de 4, 32 max)
+  insert into _report(test, ok, detail) values ('notif : identifiants compatibles iPhone',
+    public._push_topic('start') = 'start___' and public._push_topic('fin') = 'fin_'
+    and public._push_topic('ping-150') = 'ping-150' and length(public._push_topic('dm-' || u[1]::text)) = 32
+    and public._push_topic('') = '',
+    public._push_topic('start'));
 
   -- Droits : un joueur ne peut pas lire les tables directement
   begin
@@ -256,8 +275,10 @@ begin
     (select sum(points) from public.score_events where player_id = t_id) = -2);
 
   -- ===== Pings et positions =====
-  insert into _report(test, ok, detail) values ('4 pings programmés au START (+15, +30, +40, +45)',
-    (select count(*) from public.pings where round = 1 and kind in ('chasseur','general')) = 4,
+  insert into _report(test, ok, detail) values ('4 pings programmés au START (+10, +20, +30, +40 général)',
+    (select string_agg(kind || '+' || extract(epoch from scheduled_at - (select start_at from public.games))::int / 60, ',' order by scheduled_at)
+       from public.pings where round = 1 and kind in ('chasseur','general'))
+      = 'chasseur+10,chasseur+20,chasseur+30,general+40',
     (select string_agg(kind || ' +' || extract(epoch from scheduled_at - (select start_at from public.games))::int / 60, ', ' order by scheduled_at)
        from public.pings where round = 1));
 
@@ -458,6 +479,78 @@ begin
   insert into _report(test, ok, detail) values ('preuve : vidéos admises par le stockage (50 Mo)',
     (select file_size_limit >= 52428800 and 'video/mp4' = any(allowed_mime_types) and 'video/quicktime' = any(allowed_mime_types)
        from storage.buckets where id = 'media'), null);
+
+  -- ===== v12 : galerie des preuves =====
+  perform set_config('request.jwt.claims', json_build_object('sub', u_org, 'role', 'authenticated')::text, true);
+  insert into _report(test, ok, detail) values ('galerie orga : preuve à traiter visible',
+    exists (select 1 from json_array_elements(public.get_gallery()) e
+             where e->>'path' like '%testvideo01.mp4' and (e->>'video')::boolean and e->>'status' = 'en_attente'), null);
+  perform set_config('request.jwt.claims', json_build_object('sub', u[2], 'role', 'authenticated')::text, true);
+  begin
+    perform public.get_gallery();
+    insert into _report(test, ok) values ('galerie joueur fermée avant la fin du jeu', false);
+  exception when others then
+    insert into _report(test, ok) values ('galerie joueur fermée avant la fin du jeu', true);
+  end;
+  insert into _report(test, ok) values ('preuve d''un autre joueur illisible pendant le jeu',
+    not public._can_read_media('quests/' || u[1] || '/testvideo01.mp4'));
+  perform set_config('request.jwt.claims', json_build_object('sub', u_org, 'role', 'authenticated')::text, true);
+  perform public.org_set_status('termine');
+  perform set_config('request.jwt.claims', json_build_object('sub', u[2], 'role', 'authenticated')::text, true);
+  insert into _report(test, ok, detail) values ('jeu terminé : preuve non validée cachée aux joueurs',
+    json_array_length(public.get_gallery()) = 0 and not public._can_read_media('quests/' || u[1] || '/testvideo01.mp4'),
+    public.get_gallery()::text);
+  perform set_config('request.jwt.claims', json_build_object('sub', u_org, 'role', 'authenticated')::text, true);
+  perform public.org_decide_claim((select id from public.quest_claims where quest_id = v_quest and player_id = pid[1]), true);
+  perform set_config('request.jwt.claims', json_build_object('sub', u[2], 'role', 'authenticated')::text, true);
+  insert into _report(test, ok, detail) values ('jeu terminé : preuve validée dans la galerie des joueurs',
+    json_array_length(public.get_gallery()) = 1 and public._can_read_media('quests/' || u[1] || '/testvideo01.mp4'),
+    public.get_gallery()::text);
+
+  -- ===== v12 : pseudo choisi par le joueur =====
+  perform set_config('request.jwt.claims', json_build_object('sub', u_org, 'role', 'authenticated')::text, true);
+  r := public.org_import_players('[{"nom":"__Test Nom Seul"},{"nom":"__test nom seul"},{"nom":"__Test Pseudo","pseudo":"__test_ps"}]'::jsonb);
+  insert into _report(test, ok, detail) values ('import par nom seul : pseudo provisoire, doublon de nom ignoré',
+    json_array_length(r->'created') = 2 and json_array_length(r->'skipped') = 1
+    and (select pseudo ~ '^Lutin [0-9]+$' and not pseudo_chosen from public.players where full_name = '__Test Nom Seul')
+    and (select pseudo_chosen from public.players where pseudo = '__test_ps'), r::text);
+  perform set_config('request.jwt.claims', json_build_object('sub', u4, 'role', 'authenticated')::text, true);
+  r := public.claim_player((select access_code from public.players where full_name = '__Test Nom Seul'));
+  insert into _report(test, ok, detail) values ('connexion : pseudo à choisir signalé',
+    r->>'pseudo_chosen' = 'false' and public.get_my_state()->'me'->>'pseudo_chosen' = 'false', r::text);
+  begin
+    perform public.set_my_pseudo('Renne');
+    insert into _report(test, ok) values ('pseudo verrouillé une fois la partie lancée', false);
+  exception when others then
+    insert into _report(test, ok) values ('pseudo verrouillé une fois la partie lancée', true);
+  end;
+  update public.games set status = 'accueil' where id = 1;
+  begin
+    perform public.set_my_pseudo('__TEST_PS');
+    insert into _report(test, ok) values ('pseudo déjà pris refusé (casse ignorée)', false);
+  exception when others then
+    insert into _report(test, ok) values ('pseudo déjà pris refusé (casse ignorée)', true);
+  end;
+  begin
+    perform public.set_my_pseudo('Lutin 42');
+    insert into _report(test, ok) values ('pseudo « Lutin N » refusé', false);
+  exception when others then
+    insert into _report(test, ok) values ('pseudo « Lutin N » refusé', true);
+  end;
+  begin
+    perform public.set_my_pseudo(' a ');
+    insert into _report(test, ok) values ('pseudo trop court refusé', false);
+  exception when others then
+    insert into _report(test, ok) values ('pseudo trop court refusé', true);
+  end;
+  r := public.set_my_pseudo('  Renne   des  Neiges ');
+  insert into _report(test, ok, detail) values ('pseudo choisi : espaces nettoyés, enregistré',
+    r->>'pseudo' = 'Renne des Neiges' and public.get_my_state()->'me'->>'pseudo_chosen' = 'true', r::text);
+  perform set_config('request.jwt.claims', json_build_object('sub', u_org, 'role', 'authenticated')::text, true);
+  insert into _report(test, ok) values ('vue orga : pseudo choisi visible',
+    exists (select 1 from json_array_elements(public.org_get_overview()->'players') e
+             where e->>'pseudo' = 'Renne des Neiges' and (e->>'pseudo_chosen')::boolean));
+
   begin
     delete from storage.objects where bucket_id = 'media' and name like 'quests/%/testvideo0%';
   exception when others then null;
@@ -562,24 +655,10 @@ begin
   perform public.org_purge();
   insert into _report(test, ok) values ('purge : plus aucune position', not exists (select 1 from public.positions));
 
-  -- Nettoyage
-  perform public.org_reset();
-  delete from public.players where id = any(pid);
-  delete from public.devices where auth_uid = any(u) or auth_uid = u_org;
-  delete from public.event_log where true;
-  update public.players set active = true where id = any(v_real);
-  insert into _report(test, ok) values ('nettoyage', not exists (select 1 from public.players where pseudo like '\_\_test\_%')
-    and not exists (select 1 from public.push_jobs));
-exception when others then
-  get stacked diagnostics v_err = pg_exception_context;
-  insert into _report(test, ok, detail) values ('ERREUR : ' || sqlerrm, false, v_err);
-  -- Les modifications du bloc sont annulées automatiquement en cas d'erreur.
+  -- Fin : rapport, puis tout est annulé.
+  select string_agg(n || '. ' || case when ok then 'OK' else 'ÉCHEC' end || ' · ' || test
+                    || case when ok or detail is null then '' else ' [' || left(detail, 160) || ']' end, E'\n' order by n)
+    into v_rep from _report;
+  raise exception 'RAPPORT (% OK / % tests, rien n''est enregistré)%', (select count(*) filter (where ok) from _report),
+    (select count(*) from _report), E'\n' || v_rep;
 end $$;
-
--- Remise des vrais abonnements aux notifications.
-insert into public.push_subscriptions overriding system value
-select * from _subs where player_id in (select id from public.players)
-on conflict do nothing;
-
-select n, test, case when ok then 'OK' else 'ÉCHEC' end as resultat, left(detail, 200) as detail
-  from _report order by n;
