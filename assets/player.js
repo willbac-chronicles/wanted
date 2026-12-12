@@ -38,8 +38,8 @@
   function render() {
     const s = state;
     if (!s || !s.me) { if (screenKey !== "login") renderLogin(); return; }
-    // Pseudo provisoire : le joueur choisit le sien avant le début de la partie.
-    if ((s.me.pseudo_chosen === false || editingPseudo) && s.game.status === "accueil") {
+    // Pseudo provisoire ou pas encore de photo : le joueur choisit son pseudo et prend son selfie avant la partie.
+    if ((s.me.pseudo_chosen === false || !s.me.photo_path || editingPseudo) && s.game.status === "accueil") {
       if (screenKey !== "pseudo") renderPseudo();
       return;
     }
@@ -111,25 +111,53 @@
     showTab("jeu");
     $("messages").classList.add("hidden");
     const current = state.me.pseudo_chosen ? state.me.pseudo : "";
+    const hasPhoto = !!state.me.photo_path;
+    const complete = state.me.pseudo_chosen && hasPhoto;
+    let selfie = null; // selfie réduit (Blob), pas encore envoyé
     app.innerHTML = `
       <div class="decor">${elf(1)}${elf(2)}</div>
       <div class="card center">
-        <h1 class="hook">Choisis ton pseudo</h1>
-        <p class="hint">C'est le nom que les autres joueurs verront sur ton avis de recherche et au classement. Tu pourras le changer jusqu'au lancement de la partie.</p>
+        <h1 class="hook">Ton avis de recherche</h1>
+        <p class="hint">Choisis ton pseudo et prends un selfie : les autres joueurs les verront sur ton avis de recherche, et le pseudo au classement. Tu pourras les changer jusqu'au lancement de la partie.</p>
         <label for="pseudo-input">Ton pseudo (2 à 20 caractères)</label>
         <input id="pseudo-input" maxlength="20" autocomplete="off" spellcheck="false" value="${esc(current)}" />
+        <p class="small muted" style="margin:14px 0 6px">Ton selfie : visage bien visible et découvert, sans lunettes de soleil. C'est lui que ton chasseur cherchera.</p>
+        <div class="photo selfie-preview" id="selfie-preview">${hasPhoto ? "" : "Pas encore de photo"}</div>
+        <label class="btn" style="margin-top:8px">${icon("camera")} ${hasPhoto ? "Reprendre mon selfie" : "Prendre mon selfie"}
+          <input type="file" accept="image/*" capture="user" class="hidden" id="selfie-input" /></label>
         <p></p>
-        <button class="primary big" id="pseudo-btn">Valider mon pseudo</button>
-        ${state.me.pseudo_chosen ? `<p></p><button class="small link" id="pseudo-cancel">Garder « ${esc(state.me.pseudo)} »</button>` : ""}
+        <button class="primary big" id="pseudo-btn">Valider</button>
+        ${complete ? `<p></p><button class="small link" id="pseudo-cancel">Ne rien changer</button>` : ""}
       </div>`;
+    const preview = $("selfie-preview");
+    const showPreview = url => { preview.innerHTML = ""; const img = new Image(); img.alt = "Ton selfie"; img.src = url; preview.appendChild(img); };
+    if (hasPhoto) photoUrl(state.me.photo_path).then(url => { if (url && !selfie) showPreview(url); });
+    $("selfie-input").onchange = async e => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      try {
+        selfie = await resizeImage(file, 900);
+        showPreview(URL.createObjectURL(selfie));
+      } catch (err) { toast(err.message, "red"); }
+    };
     const input = $("pseudo-input");
     const go = async () => {
       const v = input.value.trim();
       if (v.length < 2) { toast("Ton pseudo doit faire au moins 2 caractères.", "red"); return; }
+      if (!selfie && !hasPhoto) { toast("Prends d'abord ton selfie.", "red"); return; }
       const btn = $("pseudo-btn");
       btn.disabled = true;
       try {
         const r = await rpc("set_my_pseudo", { p_pseudo: v });
+        if (selfie) {
+          toast("Envoi de ton selfie…");
+          const { data } = await W.sb.auth.getSession();
+          const path = `selfie-${data.session.user.id}-${W.randomName("jpg")}`;
+          const up = await W.sb.storage.from("photos").upload(path, selfie, { contentType: "image/jpeg", upsert: false });
+          if (up.error) throw new Error("Envoi du selfie impossible : " + up.error.message);
+          await rpc("set_my_photo", { p_path: path });
+        }
         toast(`C'est noté, ${r.pseudo} !`, "ok");
         editingPseudo = false;
         screenKey = "";
@@ -140,7 +168,6 @@
       }
     };
     $("pseudo-btn").onclick = go;
-    input.onkeydown = e => { if (e.key === "Enter") go(); };
     const c = $("pseudo-cancel");
     if (c) c.onclick = () => { editingPseudo = false; screenKey = ""; render(); };
     if (!current) input.focus();
@@ -151,7 +178,7 @@
       <div class="decor">${elf(1)}${elf(2)}</div>
       <div class="card">
         ${hookHtml("attente")}
-        <p class="small muted">Ton pseudo : <b>${esc(state.me.pseudo)}</b> <button class="small link" id="pseudo-edit">Changer</button></p>
+        <p class="small muted">Ton pseudo : <b>${esc(state.me.pseudo)}</b> <button class="small link" id="pseudo-edit">Changer mon pseudo ou mon selfie</button></p>
       </div>
       <div id="push-box"></div>
       <div class="card">

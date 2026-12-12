@@ -23,11 +23,14 @@ create table if not exists public.games (
   end_at timestamptz,
   drawn_round int not null default 0,
   dispersion_minutes int not null default 10,
-  round_minutes int not null default 60,
+  round_minutes int not null default 45,
   immunity_seconds int not null default 120,
   org_code text not null,
   updated_at timestamptz not null default now()
 );
+-- 12 déc. 2026 : manches de 45 min (avant : 60). Ne touche pas une manche en cours.
+alter table public.games alter column round_minutes set default 45;
+update public.games set round_minutes = 45 where round_minutes = 60 and status not in ('dispersion', 'manche');
 
 create table if not exists public.players (
   id uuid primary key default gen_random_uuid(),
@@ -507,12 +510,13 @@ begin
   perform public._log('tirage', jsonb_build_object('manche', p_round, 'joueurs', n));
 end $$;
 
--- Pings de la manche, calculés depuis le START : chasseurs à +10, +20, +30, +50 ; général à +40
--- (toutes les 10 min depuis le 11 déc. 2026 ; avant : chasseurs à +15, +30, +45 ; général à +40).
+-- Pings de la manche, calculés depuis le START : chasseurs à +10, +20, +30 ; général à +40
+-- (manches de 45 min depuis le 12 déc. 2026 ; le 11 déc. : chasseurs à +10, +20, +30, +50 ;
+-- avant : chasseurs à +15, +30, +45 ; général à +40).
 -- Calendrier des pings d'une manche (minutes après START). Seule source : sert au planning et à l'onglet Règles.
 create or replace function public._ping_plan()
 returns table(m int, kind text) language sql immutable
-as $$ values (10, 'chasseur'), (20, 'chasseur'), (30, 'chasseur'), (40, 'general'), (50, 'chasseur') $$;
+as $$ values (10, 'chasseur'), (20, 'chasseur'), (30, 'chasseur'), (40, 'general') $$;
 
 create or replace function public._schedule_pings(p_round int, p_start timestamptz, p_window int)
 returns void language plpgsql volatile security definer
@@ -2321,6 +2325,29 @@ begin
   return json_build_object('pseudo', v);
 end $$;
 
+-- Selfie de l'avis de recherche, pris par le joueur avec son pseudo, tant que la partie est à l'accueil.
+-- Fichier déposé par le joueur à la racine du bucket « photos » : selfie-<auth uid>-<aléatoire>.jpg.
+-- Renvoie l'ancienne photo (elle reste dans le stockage jusqu'à la purge, que l'organisation lance).
+create or replace function public.set_my_photo(p_path text)
+returns json language plpgsql volatile security definer
+set search_path = public
+as $$
+declare v_me uuid := public._my_player_id(); v_old text;
+begin
+  if v_me is null then raise exception 'Joueur non connecté'; end if;
+  if (select status from public.games where id = 1) <> 'accueil' then
+    raise exception 'La partie a commencé : ta photo ne peut plus changer';
+  end if;
+  if p_path is null or p_path !~ ('^selfie-' || auth.uid()::text || '-[A-Za-z0-9-]{8,64}\.jpg$')
+     or not exists (select 1 from storage.objects o where o.bucket_id = 'photos' and o.name = p_path) then
+    raise exception 'Photo introuvable : réessaie';
+  end if;
+  select photo_path into v_old from public.players where id = v_me;
+  update public.players set photo_path = p_path where id = v_me;
+  perform public._log('selfie', jsonb_build_object('joueur', (select pseudo from public.players where id = v_me)));
+  return json_build_object('photo_path', p_path, 'old', v_old);
+end $$;
+
 -- Preuves photo et vidéo des quêtes : toutes pour l'organisation, à tout moment ;
 -- celles qui sont validées pour les joueurs, une fois le jeu terminé.
 create or replace function public.get_gallery()
@@ -2359,7 +2386,7 @@ begin
                              'send_position','get_perimeter','spot_target','save_push_subscription',
                              'remove_push_subscription','claim_push_jobs','finish_push_job',
                              'drop_push_subscription','logout','get_quests','claim_quest','get_chat','send_chat',
-                             'set_my_pseudo','get_gallery'))
+                             'set_my_pseudo','set_my_photo','get_gallery'))
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
   end loop;
@@ -2373,7 +2400,7 @@ begin
                              'get_leaderboard','send_position','get_perimeter','spot_target','_has_device','_is_org','_can_read_media',
                              'save_push_subscription','remove_push_subscription',
                              'logout','get_quests','claim_quest','get_chat','send_chat',
-                             'set_my_pseudo','get_gallery'))
+                             'set_my_pseudo','set_my_photo','get_gallery'))
   loop
     execute format('grant execute on function %s to authenticated', f.sig);
   end loop;
@@ -2409,6 +2436,12 @@ create policy "wanted_photos_read" on storage.objects for select to authenticate
 drop policy if exists "wanted_photos_insert" on storage.objects;
 create policy "wanted_photos_insert" on storage.objects for insert to authenticated
   with check (bucket_id = 'photos' and public._is_org());
+
+-- Selfie du joueur : uniquement à son nom (selfie-<auth uid>-…jpg), à la racine du bucket.
+drop policy if exists "wanted_photos_selfie_insert" on storage.objects;
+create policy "wanted_photos_selfie_insert" on storage.objects for insert to authenticated
+  with check (bucket_id = 'photos' and public._has_device()
+              and name ~ ('^selfie-' || auth.uid()::text || '-[A-Za-z0-9-]{8,64}\.jpg$'));
 
 drop policy if exists "wanted_photos_delete" on storage.objects;
 create policy "wanted_photos_delete" on storage.objects for delete to authenticated
