@@ -33,10 +33,12 @@ Application web mobile pour **Wanted**, une chasse à l'homme urbaine en deux ma
 
 ## Fonctionnement
 
-- Chaque appel fait avancer la partie selon l'heure du serveur (tirage au START, fin de manche à +60 min) ; une tâche `pg_cron` fait de même toutes les 10 s et réveille l'envoi des notifications.
+- Chaque appel fait avancer la partie selon l'heure du serveur (tirage au START, fin de manche à +45 min) ; une tâche `pg_cron` fait de même toutes les 10 s et réveille l'envoi des notifications.
 - Le front interroge `get_my_state` toutes les 3 s pendant une manche, 10 s sinon (organisateur : 5 s).
 - Notifications : file `push_jobs` remplie par les fonctions SQL, envoyée par `push-dispatch` (appel `pg_net` immédiat + rattrapage toutes les 10 s).
 
 ## État
 
-v0 (accès, photos, tirage, capture, scores). Pings et carte : jalon du 5 déc. 2026.
+V1 finale, jouée le 12 déc. 2026 à Poitiers. Projet archivé jusqu'au prochain jeu urbain.
+
+Test de bout en bout côté base : `supabase/tests/smoke_test.sql` (éditeur SQL Supabase, tout est annulé à la fin).

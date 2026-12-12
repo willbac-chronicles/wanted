@@ -3,6 +3,16 @@
 *Rédigé le 11 nov. 2026, mis à jour le même jour avec les décisions prises.*
 Légende : **[C]** confirmé · **[P]** proposé · **[Ouvert]** à décider
 
+> **État au 12 déc. 2026 : appli V1 finale, jouée le 12 déc., projet archivé jusqu'au prochain jeu urbain.**
+> Ce cahier (v1.1) décrit la cible du 11 nov. ; le code va plus loin et fait foi. Ajouté depuis :
+> - quêtes (difficulté, preuve au choix : aucune, photo, vidéo, photo ou vidéo ; motif de refus) et import/export depuis un tableau ou un Google Sheet ;
+> - preuves vidéo (50 Mo au plus, limite de l'offre gratuite Supabase) ;
+> - pseudo choisi par le joueur à l'accueil, selfie pris par le joueur ;
+> - galerie des preuves validées en fin de partie (joueurs) et à tout moment (organisation) ;
+> - manches de 45 min, pings à +10, +20, +30 et général à +40 ; notifications compatibles iPhone (appli ajoutée à l'écran d'accueil) ;
+> - réattribution des chasseurs vers les joueurs qui en ont le moins.
+> Test de bout en bout : `supabase/tests/smoke_test.sql` (non destructif, 109/109 le 11 déc.). Idées pour une v2 : `docs/Wanted_v2_idees.md` (local).
+
 ---
 
 ## 1. Cadre
